@@ -1,15 +1,8 @@
 // =========================================================================
-// signals_math.js  (v3: proof-grade)
+// signals_math.js  (v3: proof-grade + Spectral Intelligence Metrics)
 // Periodic CTFS, multi-pulse unequal-gap CTFT (K = 1..4 pulses, gaps d1..d3),
-// exact closed-form energies, band metrics, CSV export, and numerical checks.
-//
-// v3 changes:
-//  * Every time-domain pulse is ideal (no smoothing, no truncated tails), so each
-//    analytic CTFT pair is exact for the signal that is plotted.
-//  * Integrals are split at every pulse edge and kink (integrateBetween), so the
-//    uniform-grid error at discontinuities is removed.
-//  * verifyAnalyticCTFT, verifyPeriodicParseval and runVerification() check the
-//    formulas by direct numerical integration instead of trusting them.
+// exact closed-form energies, breakpoint-aware Simpson verification,
+// Wiener Spectral Flatness (Periodicity Index), and real-time DFT.
 // =========================================================================
 
 function sinc(x) {
@@ -35,7 +28,7 @@ function smoothRect(t, half, edge = 0.015) {
     return u * u * (3.0 - 2.0 * u);
 }
 
-// ----- Time-domain single pulse p(t) -----
+// ----- Time-domain single pulse p(t) (ideal, exact CTFT pair) -----
 function evaluateSinglePulse(t, A, tau, shape, wc) {
     const half = tau / 2.0;
     switch (shape) {
@@ -79,7 +72,6 @@ function calculateSinglePulseCTFT(w, A, tau, shape, wc) {
             return A * 2 * a / (a * a + w * w);
         }
         case 'sinc_pulse': {
-            // The spectrum jumps at the band edge; the Fourier series converges to the midpoint there.
             const W = 2 * Math.PI / tau, a = Math.abs(w);
             if (Math.abs(a - W) < 1e-9) return 0.25 * A * tau;
             return (a < W) ? 0.5 * A * tau : 0.0;
@@ -129,16 +121,14 @@ function getWaveformDetails(A, tau, shape, K, wc = 8.0) {
     return { name: d.name, formula: `X_np(jω) = ${d.f}${sumFactor}`, bw: d.bw, singleEnergy: d.e };
 }
 
-// ----- Breakpoint-aware integration -----
-// Composite Simpson over each piece between breakpoints. No step straddles a pulse
-// edge or kink, so discontinuities add no grid error.
+// ----- Breakpoint-aware Simpson integration -----
 function integrateBetween(f, bps) {
-    const e = 1e-9;                                    // one-sided end values
+    const e = 1e-9;
     let total = 0.0;
     for (let s = 0; s < bps.length - 1; s++) {
         const a = bps[s], b = bps[s + 1], len = b - a;
         if (len < 1e-12) continue;
-        const M = Math.max(64, 2 * Math.ceil(len / 0.02));   // even, step of about 0.01
+        const M = Math.max(64, 2 * Math.ceil(len / 0.02));
         const h = len / M;
         let sum = f(a + e) + f(b - e);
         for (let i = 1; i < M; i++) sum += (i % 2 === 1 ? 4 : 2) * f(a + i * h);
@@ -147,7 +137,6 @@ function integrateBetween(f, bps) {
     return total;
 }
 
-// Breakpoints (pulse centres, edges and kinks) inside [-L, L].
 function pulseBreakpoints(K, d1, d2, d3, tau, t0, L) {
     const pts = [-L, L];
     for (const c of getNonPeriodicCenters(K, d1, d2, d3)) {
@@ -159,7 +148,7 @@ function pulseBreakpoints(K, d1, d2, d3, tau, t0, L) {
 // ----- Time-domain energy of the K-pulse signal, E = ∫x(t)² dt -----
 function computeNonPeriodicTotalEnergy(A, tau, shape, wc, K, d1, d2, d3, t0 = 0.0) {
     const maxC = Math.max(...getNonPeriodicCenters(K, d1, d2, d3).map(v => Math.abs(v + t0)));
-    const L = maxC + (shape === 'sinc_pulse' ? 100.0 : 14.0 * tau) + 2.0;   // sinc tail is ~1e-4 at 100 s
+    const L = maxC + (shape === 'sinc_pulse' ? 100.0 : 14.0 * tau) + 2.0;
     const bps = pulseBreakpoints(K, d1, d2, d3, tau, t0, L);
     return integrateBetween(t => {
         const v = evaluateNonPeriodicSignal(t, t0, A, tau, shape, wc, K, d1, d2, d3);
@@ -181,6 +170,47 @@ function computePeriodicMetrics(A, T0, tau, N, shape, wc, totalPower) {
         pct: Math.min(100.0, (pCaptured / totalPower) * 100.0),
         mse: Math.max(0.0, totalPower - pCaptured)
     };
+}
+
+// ----- Wiener Spectral Flatness (SFM) & Quantitative Periodicity Index -----
+// SFM = geometric_mean(power_bins) / arithmetic_mean(power_bins) in [0, 1]
+// Periodicity Index = (1 - SFM) * 100%  (near 100% = discrete periodic, low = broadband non-periodic)
+function computeSpectralFlatness(powerBins) {
+    const eps = 1e-10;
+    let sumLog = 0.0, sumLin = 0.0, count = 0;
+    for (let i = 0; i < powerBins.length; i++) {
+        const p = Math.max(eps, powerBins[i]);
+        sumLog += Math.log(p);
+        sumLin += p;
+        count++;
+    }
+    if (count === 0 || sumLin <= eps * count) return { sfm: 1.0, periodicityPct: 0.0 };
+    const geoMean = Math.exp(sumLog / count);
+    const ariMean = sumLin / count;
+    const sfm = Math.max(0.0, Math.min(1.0, geoMean / ariMean));
+    return { sfm, periodicityPct: (1.0 - sfm) * 100.0 };
+}
+
+// ----- Discrete Fourier Transform (DFT) for Real-Time Drawn / Fault Signals -----
+function computeRealDFT(samples) {
+    const N = samples.length;
+    const half = Math.floor(N / 2);
+    const bins = [];
+    for (let k = 0; k <= half; k++) {
+        let re = 0.0, im = 0.0;
+        const angleStep = (-2 * Math.PI * k) / N;
+        for (let n = 0; n < N; n++) {
+            const ang = angleStep * n;
+            re += samples[n] * Math.cos(ang);
+            im += samples[n] * Math.sin(ang);
+        }
+        re /= N;
+        im /= N;
+        const mag = Math.hypot(re, im);
+        const phase = Math.atan2(im, re);
+        bins.push({ k, re, im, mag, phase });
+    }
+    return bins;
 }
 
 // ----- Periodic harmonic power vs non-periodic spectral energy inside a band -----
@@ -207,7 +237,7 @@ function computeFrequencyBandComparison(A, T0, tau, shape, wc, K, d1, d2, d3, wM
             if (res.mag > npPeakInBand) npPeakInBand = res.mag;
             npBandEnergy += wt * res.mag * res.mag * dw;
         }
-        npBandEnergy /= (2 * Math.PI);                 // Parseval: E = (1/2π)∫|X|² dω
+        npBandEnergy /= (2 * Math.PI);
     }
 
     const pPct = (totalPower > 1e-9) ? Math.min(100.0, (periodicBandPower / totalPower) * 100.0) : 0.0;
@@ -237,7 +267,6 @@ function updateHarmonicsTable(A, T0, tau, N, t0, shape, wc, K, d1, d2, d3, wMin,
     }
 }
 
-// ----- Read the current UI state in one place -----
 function readParams() {
     const num = (id, d) => { const el = document.getElementById(id); return el ? parseFloat(el.value) : d; };
     const sEl = document.getElementById('pulseShape');
@@ -289,15 +318,11 @@ function exportCurrentCSV() {
 }
 
 // =========================================================================
-// NUMERICAL VERIFICATION
-// These routines never use the closed-form result they are testing. They
-// integrate the plotted time-domain signal directly.
+// NUMERICAL VERIFICATION (Used by Proof Lab in verification.js)
 // =========================================================================
-
-// X(jω) = ∫ x(t) e^(-jωt) dt, by breakpoint-aware Simpson integration.
 function numericalCTFT(w, A, tau, shape, wc, K, d1, d2, d3, t0 = 0.0) {
     const maxC = Math.max(...getNonPeriodicCenters(K, d1, d2, d3).map(v => Math.abs(v + t0)));
-    const L = (shape === 'sinc_pulse') ? 200.0 : maxC + 14.0 * tau + 2.0;   // exp tails vanish past 14τ
+    const L = (shape === 'sinc_pulse') ? 200.0 : maxC + 14.0 * tau + 2.0;
     const bps = pulseBreakpoints(K, d1, d2, d3, tau, t0, L);
     const x = t => evaluateNonPeriodicSignal(t, t0, A, tau, shape, wc, K, d1, d2, d3);
     const re = integrateBetween(t => x(t) * Math.cos(w * t), bps);
@@ -305,7 +330,6 @@ function numericalCTFT(w, A, tau, shape, wc, K, d1, d2, d3, t0 = 0.0) {
     return { re, im, mag: Math.hypot(re, im) };
 }
 
-// Compares analytic X(jω) with the numerical integral at several frequencies.
 function verifyAnalyticCTFT(A, tau, shape, wc, K, d1, d2, d3, t0 = 0.0,
                             freqs = [0, 1.0, 2.5, 5.0, 8.0, 12.0, 16.0]) {
     const rows = [];
@@ -321,10 +345,9 @@ function verifyAnalyticCTFT(A, tau, shape, wc, K, d1, d2, d3, t0 = 0.0,
     return { rows, maxAbsErr: maxErr, maxRelErr: peak > 1e-12 ? maxErr / peak : 0, peak };
 }
 
-// Parseval for the periodic signal: time-average power (1/T0)∫|x~|²dt vs Σ|ck|².
 function verifyPeriodicParseval(A, T0, tau, shape, wc, kMax = 20000) {
     const half = T0 / 2;
-    const reps = (shape === 'sinc_pulse') ? 40 : 3;     // sinc tails decay slowly
+    const reps = (shape === 'sinc_pulse') ? 40 : 3;
     const pts = [-half, half];
     for (let m = -reps; m <= reps; m++) pts.push(m * T0 - tau / 2, m * T0, m * T0 + tau / 2);
     const bps = pts.filter(v => v >= -half && v <= half).sort((a, b) => a - b);
@@ -349,7 +372,6 @@ function verifyPeriodicParseval(A, T0, tau, shape, wc, kMax = 20000) {
     };
 }
 
-// Run from the browser console (F12): runVerification()
 function runVerification() {
     const p = readParams();
     const ctft = verifyAnalyticCTFT(p.A, p.tau, p.shape, p.wc, p.K, p.d1, p.d2, p.d3, p.t0);

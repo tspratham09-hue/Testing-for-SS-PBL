@@ -16,7 +16,7 @@
         ['cosine', 'Cosine burst'], ['exp', 'Double-sided exp'],
         ['sinc_pulse', 'Sinc pulse'], ['damped', 'Damped cosine']
     ];
-    const TOL = { ctft: 1e-2, parseval: 1e-3, energy: 1e-3 };   // relative pass limits
+    const TOL = { ctft: 1e-2, parseval: 1e-3, energy: 1e-3 };
     const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     const relErr = (a, b) => Math.abs(a - b) / Math.max(Math.abs(b), 1e-12);
     let lastRows = null, lastParams = null;
@@ -40,7 +40,7 @@
             const rows = [];
             for (const [shape, label] of SHAPES) {
                 status.textContent = `Checking ${label}…`;
-                await tick();                          // let the browser paint the status line
+                await tick();
                 rows.push(checkShape(shape, label, p));
             }
             lastRows = rows;
@@ -97,12 +97,12 @@
         card.id = 'proofCard';
         card.className = 'control-group proof-card';
         card.innerHTML = `
-            <span class="section-title">Proof Lab</span>
-            <div class="mini-hint">Each waveform is checked against direct integration of the plotted signal.</div>
-            <button id="proofRun" class="proof-run">Run proof suite</button>
+            <span class="section-title">Proof Lab (Numerical Verification)</span>
+            <div class="mini-hint">Verifies all 7 transforms directly against breakpoint-aware Simpson integration.</div>
+            <button id="proofRun" class="proof-run">🧪 Run Proof Suite (7 Waveforms)</button>
             <div id="proofStatus" class="mini-hint"></div>
             <div id="proofOut"></div>
-            <button id="proofExport" class="proof-export" disabled>Download report (CSV)</button>`;
+            <button id="proofExport" class="proof-export" disabled>📥 Download Proof Report (CSV)</button>`;
         sidebar.appendChild(card);
         document.getElementById('proofRun').addEventListener('click', runSuite);
         document.getElementById('proofExport').addEventListener('click', exportReport);
